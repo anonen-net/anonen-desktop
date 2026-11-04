@@ -52,6 +52,7 @@ jobs:
             throw "updater pubkey is still the placeholder - generate a signing key and replace it"
           }
           if ($updater.endpoints[0] -notlike "https://*") { throw "updater endpoint must be https" }
+          if ($updater.requireSignedVersion -ne $true) { throw "updater requireSignedVersion must be true" }
 
       - name: Configure product build
         shell: pwsh
@@ -198,9 +199,9 @@ jobs:
       - name: Install the pinned Tauri CLI
         shell: bash
         env:
-          SIGNER_VERSION: "2.11.5"
-          SIGNER_CLI_SHA512: "sha512-YbeJ6tctNoo40purO4u3Eeo3RVqmsjJr0NoKQRu+4pvO4gMLzkjta7x0k96SxSLmx+rQ+8um1ThOlw+HLpgFug=="
-          SIGNER_LINUX_SHA512: "sha512-Xz1s87gFjZJZMQKAhLa77YeiCJM6yVog3f9OxDgVd/KxDIoB1dA5V2xOnMM+SRkOGk9juwIBqesVAjV0kUB0DA=="
+          SIGNER_VERSION: "2.12.4"
+          SIGNER_CLI_SHA512: "sha512-JI9bHfudSRJikGOrjbXEm6RjzzvmKuLc+JixB1NE8hNzQkNlCCIC3pTES3uypkR9lxHrsbxzcnSwhI2IxBQphw=="
+          SIGNER_LINUX_SHA512: "sha512-tNzZSa79Z1nRpHxEpQ38lsAFpKlFlYvoXzjTV+lRRn/zSf3wrdUC3wnLcq2XEadchPu4ttK0zivhYzr+XGD19Q=="
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/signer" && cd "$RUNNER_TEMP/signer"
@@ -243,7 +244,7 @@ jobs:
           done
           tauri="$RUNNER_TEMP/signer/node_modules/.bin/tauri"
           for f in "$nsis" "${msis[@]}"; do
-            "$tauri" signer sign "$f" > /dev/null
+            "$tauri" signer sign --app-version "$version" "$f" > /dev/null
             test -s "$f.sig" || { echo "::error::no signature for $f"; exit 1; }
           done
 

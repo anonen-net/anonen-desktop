@@ -568,7 +568,7 @@ where a permissive option is offered, that is the one this application uses.
 - tauri-plugin-process 2.3.1 — Copyright (c) 2017 - Present Tauri Apps Contributors
 - tauri-plugin-single-instance 2.4.0 — Copyright (c) 2017 - Present The Tauri Programme in the Commons Conservancy
 - tauri-plugin-store 2.4.2 — Copyright (c) 2017 - Present Tauri Apps Contributors
-- tauri-plugin-updater 2.10.0 — Copyright (c) 2017 - Present Tauri Apps Contributors
+- tauri-plugin-updater 2.12.0 — Copyright (c) 2017 - Present Tauri Apps Contributors
 - tauri-runtime 2.11.3 — Copyright (c) 2017 - Present Tauri Apps Contributors
 - tauri-runtime-wry 2.11.4 — Copyright (c) 2017 - Present Tauri Apps Contributors
 - tauri-utils 2.9.3 — Copyright (c) 2017 - Present Tauri Apps Contributors
@@ -1371,7 +1371,7 @@ DEALINGS IN THE SOFTWARE.
 - system-deps 6.2.2
 - system-deps 7.0.7
 - tao-macros 0.1.4
-- tar 0.4.45
+- tar 0.4.46
 - tempfile 3.25.0
 - tendril 0.4.3
 - tendril 0.5.1
@@ -1733,7 +1733,7 @@ limitations under the License.
 - tauri-plugin-process 2.3.1
 - tauri-plugin-single-instance 2.4.0
 - tauri-plugin-store 2.4.2
-- tauri-plugin-updater 2.10.0
+- tauri-plugin-updater 2.12.0
 - tauri-runtime 2.11.3
 - tauri-runtime-wry 2.11.4
 - tauri-utils 2.9.3
@@ -1961,7 +1961,7 @@ THE SOFTWARE.
 - tauri-plugin-process 2.3.1
 - tauri-plugin-single-instance 2.4.0
 - tauri-plugin-store 2.4.2
-- tauri-plugin-updater 2.10.0
+- tauri-plugin-updater 2.12.0
 - tauri-runtime 2.11.3
 - tauri-runtime-wry 2.11.4
 - tauri-utils 2.9.3
@@ -2804,7 +2804,7 @@ THE SOFTWARE.
 - @tauri-apps/plugin-process 2.3.1
 - @tauri-apps/plugin-sql 2.3.1
 - @tauri-apps/plugin-store 2.4.1
-- @tauri-apps/plugin-updater 2.10.0
+- @tauri-apps/plugin-updater 2.12.0
 - tauri-plugin-autostart 2.5.1
 - tauri-plugin-clipboard-manager 2.3.2
 - tauri-plugin-dialog 2.6.0
@@ -2817,7 +2817,7 @@ THE SOFTWARE.
 - tauri-plugin-process 2.3.1
 - tauri-plugin-single-instance 2.4.0
 - tauri-plugin-store 2.4.2
-- tauri-plugin-updater 2.10.0
+- tauri-plugin-updater 2.12.0
 
 ```
 SPDXVersion: SPDX-2.1
@@ -8173,7 +8173,7 @@ SOFTWARE.
 
 ### Applies to
 
-- tar 0.4.45
+- tar 0.4.46
 
 ```
 Copyright (c) The tar-rs Project Contributors
@@ -11097,7 +11097,7 @@ have been licensed under extremely permissive terms.
 
 ### Applies to
 
-- webpki-root-certs 1.0.6
+- webpki-root-certs 1.0.10
 
 ```
 # Community Data License Agreement - Permissive - Version 2.0
@@ -11932,7 +11932,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Applies to
 
-- rustls-webpki 0.103.15
+- rustls-webpki 0.103.16
 
 ```
 Except as otherwise noted, this project is licensed under the following
