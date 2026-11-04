@@ -246,6 +246,11 @@ jobs:
           for f in "$nsis" "${msis[@]}"; do
             "$tauri" signer sign --app-version "$version" "$f" > /dev/null
             test -s "$f.sig" || { echo "::error::no signature for $f"; exit 1; }
+            tc=$(base64 -d "$f.sig" | sed -n 3p)
+            case "$tc" in
+              *$'\t'"version:$version" | *$'\t'"version:$version"$'\t'*) ;;
+              *) echo "::error::the signature of $f does not carry version:$version"; exit 1 ;;
+            esac
           done
 
       - name: Build the update manifest
