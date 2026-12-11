@@ -1,6 +1,6 @@
 [package]
 name = "anonen"
-version = "1.0.173"
+version = "1.0.174"
 description = "Anonen - speech-to-text"
 authors = []
 edition = "2021"
