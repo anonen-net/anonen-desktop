@@ -76,8 +76,8 @@ use crate::cloud_failure::{
 };
 
 use crate::sealed::policy::{
-    decide_upload, on_gateway_error, CloudSealError, NoKeyReason, RecordingSealState,
-    SealErrorAction, UploadPolicy, UploadRoute,
+    decide_upload, on_gateway_error, CloudSealError, RecordingSealState, SealErrorAction,
+    UploadPolicy, UploadRoute,
 };
 
 enum LoadedEngine {
@@ -1128,8 +1128,6 @@ impl TranscriptionManager {
 
         let pipeline_generation = crate::actions::PipelineGeneration::current(&self.app_handle);
 
-        let policy = UploadPolicy::from_build();
-
         let t_key = std::time::Instant::now();
         let key_was_cached = self.enclave_keys.has_valid_cache(Self::now_seconds());
 
@@ -1163,20 +1161,24 @@ impl TranscriptionManager {
             if key_was_cached { "hit" } else { "miss" },
             enclave.is_some(),
         );
-        let reason = if self.enclave_keys.last_refusal_was_unknown_image() {
-            NoKeyReason::UnknownImage
-        } else {
-            NoKeyReason::Other
-        };
+        let reason = self.enclave_keys.no_key_reason();
 
-        let mut route = match decide_upload(&policy, &mut seal, enclave, reason) {
-            Ok(route) => route,
+        let mut route = match decide_upload(&mut seal, enclave, reason) {
+            Ok(route) => {
+                if matches!(route, UploadRoute::Plaintext(_)) {
+                    info!("[anonen-cloud] no verified enclave key; sending over HTTPS without the seal");
+                }
+                route
+            }
             Err(CloudSealError::Outdated) => {
                 warn!("[anonen-cloud] the gateway's image is not on this build's accepted list; not sending — this app is behind");
                 return Err(anyhow::Error::new(CloudSealError::Outdated));
             }
             Err(e) => {
-                warn!("[anonen-cloud] no verified enclave key; not sending (SEALED_REQUIRED)");
+                warn!(
+                    "[anonen-cloud] the sealing policy refused before sending: {:?}",
+                    e
+                );
                 return Err(anyhow::Error::new(e));
             }
         };
@@ -1264,7 +1266,6 @@ impl TranscriptionManager {
                                 enclave,
                             )
                         }
-                        #[cfg(feature = "plaintext-dev")]
                         UploadRoute::Plaintext(permit) => {
                             crate::remote_asr::transcribe_via_asr_gateway_v1(
                                 *permit,
@@ -1307,7 +1308,12 @@ impl TranscriptionManager {
 
                     match on_gateway_error(&mut seal, status, code) {
                         SealErrorAction::RefetchKeyAndRetry => {
-                            warn!("[anonen-cloud] enclave was replaced; re-acquiring the key");
+                            warn!(
+                                "[anonen-cloud] {} {} (sealed_once={}); re-acquiring the key",
+                                status,
+                                code,
+                                seal.sealed_once()
+                            );
                             let client = self.http_client.get_or_init(|| {
                                 crate::remote_asr::build_shared_client()
                                     .expect("Failed to build shared HTTP client")
@@ -1317,18 +1323,17 @@ impl TranscriptionManager {
                             );
                             let renewed = self.enclave_keys.reacquire(&source, Self::now_seconds());
 
-                            let reason = if self.enclave_keys.last_refusal_was_unknown_image() {
-                                NoKeyReason::UnknownImage
-                            } else {
-                                NoKeyReason::Other
-                            };
-                            match decide_upload(&policy, &mut seal, renewed, reason) {
+                            let reason = self.enclave_keys.no_key_reason();
+                            match decide_upload(&mut seal, renewed, reason) {
                                 Ok(next) => {
                                     route = next;
                                     continue;
                                 }
                                 Err(e) => {
-                                    warn!("[anonen-cloud] could not re-acquire a key after 409");
+                                    warn!(
+                                        "[anonen-cloud] could not re-acquire a key after {} {}",
+                                        status, code
+                                    );
                                     return Err(anyhow::Error::new(e));
                                 }
                             }

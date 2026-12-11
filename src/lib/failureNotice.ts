@@ -32,7 +32,6 @@ export const subscriptionWallKey = (lookupError: string | null): string =>
     : "authOnboarding.subscriptionCheckFailed";
 
 const FAILURE_NOTICE_KEYS: Record<string, string> = {
-  seal_unavailable: "errors.notice.seal_unavailable",
   seal_outdated: "errors.notice.seal_outdated",
   seal_failed: "errors.notice.seal_failed",
   seal_key_lost: "errors.notice.seal_key_lost",

@@ -145,21 +145,16 @@ fn embed_dotenv() {
         "ANONEN_CLOUD_URL",
         "ANONEN_SUPABASE_URL",
         "ANONEN_SUPABASE_ANON_KEY",
-        "ANONEN_SEALED_REQUIRED",
     ];
 
     let env_path = Path::new(".env");
     println!("cargo:rerun-if-changed=.env");
 
+    embed_accepted_digests();
     let content = match fs::read_to_string(env_path) {
         Ok(c) => c,
-        Err(_) => {
-            embed_accepted_digests(false);
-            return;
-        }
+        Err(_) => return,
     };
-
-    let mut sealing_required = true;
 
     for line in content.lines() {
         let line = line.trim();
@@ -176,10 +171,10 @@ fn embed_dotenv() {
                      (one digest per line). Delete this line from .env."
                 ),
 
-                "ANONEN_SEALED_REQUIRED" => {
-                    sealing_required =
-                        !matches!(value.to_ascii_lowercase().as_str(), "0" | "false" | "no")
-                }
+                "ANONEN_SEALED_REQUIRED" => println!(
+                    "cargo:warning=ANONEN_SEALED_REQUIRED in .env has no effect: sealing is \
+                     used whenever the gateway offers a verified key. Delete the line."
+                ),
                 _ => {}
             }
             if EMBED_KEYS.contains(&key) && !value.is_empty() {
@@ -187,18 +182,9 @@ fn embed_dotenv() {
             }
         }
     }
-
-    let plaintext_compiled = std::env::var_os("CARGO_FEATURE_PLAINTEXT_DEV").is_some();
-    if !plaintext_compiled && !sealing_required {
-        println!(
-            "cargo:warning=ANONEN_SEALED_REQUIRED=0 has no effect: the plaintext route is \
-             not compiled in (add --features plaintext-dev for a plaintext dev build)"
-        );
-    }
-    embed_accepted_digests(sealing_required || !plaintext_compiled);
 }
 
-fn embed_accepted_digests(sealing_required: bool) {
+fn embed_accepted_digests() {
     use std::fs;
 
     const FILE: &str = "accepted-digests.txt";
@@ -217,22 +203,16 @@ fn embed_accepted_digests(sealing_required: bool) {
             panic!(
                 "{FILE} contains {digest:?}, which is not `sha256:` + 64 hex. \
                  A misspelt digest matches nothing, and a build that matches \
-                 nothing never transcribes."
+                 nothing never seals."
             );
         }
     }
 
     if digests.is_empty() {
-        if sealing_required {
-            panic!(
-                "src-tauri/{FILE} lists no digest. An empty list accepts no \
-                 enclave at all (contract V13), so this build would install and \
-                 never transcribe once. Put the running image's digest in it \
-                 (`sha256:` + 64 hex, one per line), or set \
-                 ANONEN_SEALED_REQUIRED=false in .env for a plaintext \
-                 development build."
-            );
-        }
+        println!(
+            "cargo:warning=src-tauri/{FILE} lists no digest: this build never seals \
+             (an empty list accepts no enclave at all, contract V13)"
+        );
         return;
     }
 

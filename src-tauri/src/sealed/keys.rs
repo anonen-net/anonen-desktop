@@ -1,4 +1,5 @@
 use super::attestation::{self, AttestationResult, VerifiedEnclave};
+use super::policy::NoKeyReason;
 use super::wire;
 use log::{info, warn};
 use serde_json::Value;
@@ -9,7 +10,7 @@ pub enum SourceError {
     Failed(String),
 }
 
-const UNSUPPORTED_COOLDOWN_SECONDS: i64 = 300;
+const UNSUPPORTED_COOLDOWN_SECONDS: i64 = 600;
 
 const REUSE_SECONDS: i64 = 3000;
 
@@ -36,6 +37,8 @@ struct State {
     unsupported_until_seconds: i64,
 
     last_refusal_was_unknown_image: bool,
+
+    last_answer_was_no_attestation: bool,
 
     known_outdated: bool,
 
@@ -99,6 +102,7 @@ impl EnclaveKeyStore {
     ) -> Option<VerifiedEnclave> {
         if let Ok(mut state) = self.state.lock() {
             state.cached = None;
+            state.unsupported_until_seconds = 0;
         }
         self.fetch_and_cache(source, now_seconds)
     }
@@ -150,20 +154,41 @@ impl EnclaveKeyStore {
             .unwrap_or(false)
     }
 
+    pub fn no_key_reason(&self) -> NoKeyReason {
+        let (unknown_image, no_attestation) = self
+            .state
+            .lock()
+            .map(|s| {
+                (
+                    s.last_refusal_was_unknown_image,
+                    s.last_answer_was_no_attestation,
+                )
+            })
+            .unwrap_or((false, false));
+        if unknown_image {
+            NoKeyReason::UnknownImage
+        } else if no_attestation {
+            NoKeyReason::NoAttestation
+        } else {
+            NoKeyReason::Other
+        }
+    }
+
     fn fetch_and_verify(
         &self,
         source: &dyn AttestationSource,
         now_seconds: i64,
     ) -> Option<VerifiedEnclave> {
-        if let Ok(mut state) = self.state.lock() {
-            state.last_refusal_was_unknown_image = false;
-        }
-        if self
-            .state
-            .lock()
-            .map(|s| now_seconds < s.unsupported_until_seconds)
-            .unwrap_or(true)
-        {
+        let in_cooldown = match self.state.lock() {
+            Ok(mut state) => {
+                state.last_refusal_was_unknown_image = false;
+                state.last_answer_was_no_attestation =
+                    now_seconds < state.unsupported_until_seconds;
+                state.last_answer_was_no_attestation
+            }
+            Err(_) => true,
+        };
+        if in_cooldown {
             return None;
         }
         let nonce = match wire::new_client_nonce() {
@@ -178,6 +203,9 @@ impl EnclaveKeyStore {
             Err(SourceError::Unsupported) => {
                 if let Ok(mut state) = self.state.lock() {
                     state.unsupported_until_seconds = now_seconds + UNSUPPORTED_COOLDOWN_SECONDS;
+                    state.last_answer_was_no_attestation = true;
+
+                    state.known_outdated = false;
                 }
                 info!(
                     "[sealed] gateway does not support sealing; not asking again for {}s",
@@ -595,8 +623,61 @@ mod tests {
         assert!(store.acquire(&source, NOW).is_none());
         store.prefetch(&source, NOW);
         assert!(store.acquire(&source, NOW).is_none());
-        assert!(store.reacquire(&source, NOW).is_none());
+        assert!(store
+            .acquire(&source, NOW + UNSUPPORTED_COOLDOWN_SECONDS - 1)
+            .is_none());
         assert_eq!(1, source.attestation_calls());
+    }
+
+    #[test]
+    fn a_host_without_attestation_is_named_as_such_and_only_for_that_attempt() {
+        let mut source = FakeSource::new();
+        source.unsupported = true;
+        let store = store();
+        assert!(store.acquire(&source, NOW).is_none());
+        assert_eq!(store.no_key_reason(), NoKeyReason::NoAttestation);
+
+        assert!(store.acquire(&source, NOW + 1).is_none());
+        assert_eq!(store.no_key_reason(), NoKeyReason::NoAttestation);
+
+        source.unsupported = false;
+        source.attestation_fails = true;
+        assert!(store
+            .acquire(&source, NOW + UNSUPPORTED_COOLDOWN_SECONDS + 1)
+            .is_none());
+        assert_eq!(store.no_key_reason(), NoKeyReason::Other);
+    }
+
+    #[test]
+    fn a_switch_to_a_host_without_attestation_lifts_the_update_required_gate() {
+        let mut source = FakeSource::new();
+        let store = store_accepting(vec![OTHER.to_string()]);
+        assert!(store.acquire(&source, NOW).is_none());
+        assert!(store.known_outdated());
+        assert_eq!(store.no_key_reason(), NoKeyReason::UnknownImage);
+        source.unsupported = true;
+        store.prefetch(&source, NOW + CHECK_STALE_SECONDS);
+        assert!(!store.known_outdated());
+        assert_eq!(store.no_key_reason(), NoKeyReason::NoAttestation);
+    }
+
+    #[test]
+    fn the_belief_lasts_about_ten_minutes() {
+        assert!((300..=900).contains(&UNSUPPORTED_COOLDOWN_SECONDS));
+    }
+
+    #[test]
+    fn being_told_to_seal_drops_the_belief_that_the_host_does_not_seal() {
+        let mut source = FakeSource::new();
+        source.unsupported = true;
+        let store = store();
+        assert!(store.acquire(&source, NOW).is_none());
+        source.unsupported = false;
+        assert!(store.reacquire(&source, NOW + 1).is_some());
+        assert_eq!(2, source.attestation_calls());
+
+        assert!(store.acquire(&source, NOW + 2).is_some());
+        assert_eq!(2, source.attestation_calls());
     }
 
     #[test]

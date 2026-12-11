@@ -69,14 +69,13 @@ jobs:
             "ANONEN_CLOUD_URL=$env:ANONEN_CLOUD_URL"
             "ANONEN_SUPABASE_URL=$env:ANONEN_SUPABASE_URL"
             "ANONEN_SUPABASE_ANON_KEY=$env:ANONEN_SUPABASE_ANON_KEY"
-            "ANONEN_SEALED_REQUIRED=true"
           ) | Set-Content src-tauri/.env
           $config = Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json
           $config.bundle.createUpdaterArtifacts = $false
           $config | ConvertTo-Json -Depth 100 | Set-Content src-tauri/tauri.conf.json
           "CARGO_TARGET_DIR=C:\t" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Verify the gateway can seal
+      - name: Check what the gateway seals to
         shell: pwsh
         env:
           ANONEN_CLOUD_URL: ${{ vars.ANONEN_CLOUD_URL || 'https://api.anonen.net' }}
@@ -84,13 +83,14 @@ jobs:
           $accepted = @(Get-Content src-tauri/accepted-digests.txt |
             ForEach-Object { $_.Trim() } |
             Where-Object { $_ -and -not $_.StartsWith('#') })
-          if ($accepted.Count -eq 0) {
-            throw "accepted-digests.txt lists no digest (empty accepts no enclave at all)"
-          }
           $url = "$env:ANONEN_CLOUD_URL/v1/attestation?nonce=aaaaaaaaaaaaaaaa"
           $res = Invoke-WebRequest -Uri $url -Method Get -TimeoutSec 30 -SkipHttpErrorCheck
+          if ($res.StatusCode -eq 501) {
+            Write-Host "ANONEN_CLOUD_URL has no attestation (HTTP $($res.StatusCode)): uploads go over HTTPS without the seal"
+            exit 0
+          }
           if ($res.StatusCode -ne 200) {
-            throw "ANONEN_CLOUD_URL cannot seal: /v1/attestation returned HTTP $($res.StatusCode)"
+            throw "ANONEN_CLOUD_URL /v1/attestation returned HTTP $($res.StatusCode) (neither a declaration nor 501)"
           }
           $payload = ($res.Content | ConvertFrom-Json).token.Split('.')[1].Replace('_','/').Replace('-','+')
           $payload = $payload.PadRight([int][Math]::Ceiling($payload.Length / 4) * 4, '=')

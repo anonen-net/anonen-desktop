@@ -3,8 +3,9 @@
 #
 # The app compares the attested submods.container.image_digest against this
 # list and refuses to seal -- so refuses to send -- when the running image is
-# not on it. An empty list accepts nothing, not everything, and build.rs stops
-# a sealed build whose list is empty or misspelt.
+# not on it. With no attestation to check, or one that fails to verify, the
+# audio goes over HTTPS without the seal. An empty list accepts no image;
+# build.rs warns about it, and stops a build whose list is misspelt.
 #
 # This is a committed file, not a .env entry, on purpose: the value travels
 # with the code, so a checkout that carries the check also carries the list,

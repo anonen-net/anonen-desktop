@@ -1,21 +1,13 @@
 use crate::sealed::attestation::VerifiedEnclave;
-#[cfg(feature = "plaintext-dev")]
 use crate::sealed::policy::PlaintextPermit;
 use crate::sealed::wire;
 use log::{info, warn};
-#[cfg(feature = "plaintext-dev")]
 use reqwest::blocking::multipart;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, REFERER, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 use std::time::{Duration, Instant};
-
-#[cfg(all(feature = "plaintext-dev", not(debug_assertions)))]
-compile_error!(
-    "the `plaintext-dev` feature must not be compiled into a release build \
-     (it re-opens the plaintext upload route; drop --features plaintext-dev)"
-);
 
 pub struct AudioPayload {
     pub bytes: Vec<u8>,
@@ -211,7 +203,6 @@ pub fn fetch_gateway_models(
     Ok(models)
 }
 
-#[cfg(feature = "plaintext-dev")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn transcribe_via_asr_gateway_v1(
     _permit: PlaintextPermit,

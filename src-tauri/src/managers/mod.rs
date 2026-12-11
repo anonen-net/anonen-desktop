@@ -113,15 +113,6 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_cannot_reopen_the_plaintext_route_on_a_shipped_build() {
-        std::env::set_var("ANONEN_TEST_SEALED_REQUIRED", "0");
-        assert_eq!(
-            Some("true"),
-            build_time_setting(Some("true"), "ANONEN_TEST_SEALED_REQUIRED").as_deref()
-        );
-    }
-
-    #[test]
     fn a_build_with_nothing_baked_in_still_reads_the_environment() {
         std::env::set_var("ANONEN_TEST_DEV_ONLY", "http://localhost:8000");
         assert_eq!(

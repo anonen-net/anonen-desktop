@@ -2,8 +2,6 @@ use super::attestation::{parse_accepted_digests, VerifiedEnclave};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudSealError {
-    Unavailable,
-
     Outdated,
 
     SealFailed,
@@ -20,8 +18,7 @@ pub enum CloudSealError {
 }
 
 impl CloudSealError {
-    pub const ALL: [Self; 8] = [
-        Self::Unavailable,
+    pub const ALL: [Self; 7] = [
         Self::Outdated,
         Self::SealFailed,
         Self::KeyLostAfterSend,
@@ -33,7 +30,6 @@ impl CloudSealError {
 
     pub fn notice_id(self) -> &'static str {
         match self {
-            Self::Unavailable => "seal_unavailable",
             Self::Outdated => "seal_outdated",
             Self::SealFailed => "seal_failed",
             Self::KeyLostAfterSend => "seal_key_lost",
@@ -54,7 +50,6 @@ pub const UPDATE_REQUIRED_MESSAGE: &str = "アプリの更新が必要です";
 impl std::fmt::Display for CloudSealError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::Unavailable => "安全に送れる状態を確認できませんでした（音声は送っていません）",
 
             Self::Outdated => UPDATE_REQUIRED_MESSAGE,
             Self::SealFailed => "音声を保護できなかったため、送信を中止しました",
@@ -76,28 +71,14 @@ impl std::fmt::Display for CloudSealError {
 
 impl std::error::Error for CloudSealError {}
 
-pub fn sealing_is_required(raw: Option<&str>) -> bool {
-    let raw = raw.unwrap_or_default();
-    !matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "0" | "false" | "no"
-    )
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadPolicy {
-    pub sealing_required: bool,
-
     pub accepted_image_digests: Vec<String>,
 }
 
 impl UploadPolicy {
-    pub fn from_settings(
-        sealed_required_raw: Option<&str>,
-        accepted_digests_raw: Option<&str>,
-    ) -> Self {
+    pub fn from_settings(accepted_digests_raw: Option<&str>) -> Self {
         Self {
-            sealing_required: sealing_is_required(sealed_required_raw),
             accepted_image_digests: parse_accepted_digests(
                 accepted_digests_raw.unwrap_or_default(),
             ),
@@ -105,17 +86,7 @@ impl UploadPolicy {
     }
 
     pub fn from_build() -> Self {
-        let sealed = crate::managers::build_time_setting(
-            option_env!("ANONEN_SEALED_REQUIRED"),
-            "ANONEN_SEALED_REQUIRED",
-        );
-        let digests = crate::managers::build_time_setting(
-            option_env!("ANONEN_ACCEPTED_IMAGE_DIGESTS"),
-            "ANONEN_ACCEPTED_IMAGE_DIGESTS",
-        );
-        let mut policy = Self::from_settings(sealed.as_deref(), digests.as_deref());
-        policy.sealing_required |= !cfg!(feature = "plaintext-dev");
-        policy
+        Self::from_settings(option_env!("ANONEN_ACCEPTED_IMAGE_DIGESTS"))
     }
 }
 
@@ -126,13 +97,15 @@ pub struct PlaintextPermit(());
 pub enum NoKeyReason {
     UnknownImage,
 
+    NoAttestation,
+
     Other,
 }
 
 #[derive(Debug, Clone)]
 pub enum UploadRoute {
     Sealed(VerifiedEnclave),
-    #[cfg(feature = "plaintext-dev")]
+
     Plaintext(PlaintextPermit),
 }
 
@@ -140,6 +113,8 @@ pub enum UploadRoute {
 pub struct RecordingSealState {
     sealed_once: bool,
     stale_retried: bool,
+
+    plaintext_refused: bool,
 }
 
 impl RecordingSealState {
@@ -149,35 +124,24 @@ impl RecordingSealState {
 }
 
 pub fn decide_upload(
-    policy: &UploadPolicy,
     state: &mut RecordingSealState,
     enclave: Option<VerifiedEnclave>,
     reason: NoKeyReason,
 ) -> Result<UploadRoute, CloudSealError> {
-    match enclave {
-        Some(enclave) => {
-            state.sealed_once = true;
-            Ok(UploadRoute::Sealed(enclave))
-        }
-        None if state.sealed_once => Err(match reason {
-            NoKeyReason::UnknownImage => CloudSealError::OutdatedAfterSend,
-            NoKeyReason::Other => CloudSealError::KeyLostAfterSend,
-        }),
-        None if policy.sealing_required => Err(match reason {
-            NoKeyReason::UnknownImage => CloudSealError::Outdated,
-            NoKeyReason::Other => CloudSealError::Unavailable,
-        }),
-        None => {
-            #[cfg(feature = "plaintext-dev")]
-            {
+    let Some(enclave) = enclave else {
+        let sent_anything = state.sealed_once || state.plaintext_refused;
+        return match reason {
+            NoKeyReason::UnknownImage if sent_anything => Err(CloudSealError::OutdatedAfterSend),
+            NoKeyReason::UnknownImage => Err(CloudSealError::Outdated),
+            _ if state.plaintext_refused => Err(CloudSealError::PlaintextRefused),
+            NoKeyReason::Other if state.sealed_once => Err(CloudSealError::KeyLostAfterSend),
+            NoKeyReason::NoAttestation | NoKeyReason::Other => {
                 Ok(UploadRoute::Plaintext(PlaintextPermit(())))
             }
-            #[cfg(not(feature = "plaintext-dev"))]
-            {
-                Err(CloudSealError::Unavailable)
-            }
-        }
-    }
+        };
+    };
+    state.sealed_once = true;
+    Ok(UploadRoute::Sealed(enclave))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,11 +178,14 @@ pub fn on_gateway_error(
         return SealErrorAction::Stop(CloudSealError::ResponseBroken);
     }
     if http_status == 400 && code == "sealed_required" {
-        return SealErrorAction::Stop(if state.sealed_once {
-            CloudSealError::SealRefused
-        } else {
-            CloudSealError::PlaintextRefused
-        });
+        if state.sealed_once {
+            return SealErrorAction::Stop(CloudSealError::SealRefused);
+        }
+        if state.plaintext_refused {
+            return SealErrorAction::Stop(CloudSealError::PlaintextRefused);
+        }
+        state.plaintext_refused = true;
+        return SealErrorAction::RefetchKeyAndRetry;
     }
     SealErrorAction::NotSealing
 }
@@ -239,6 +206,17 @@ mod tests {
             .map(parse_accepted_digests)
             .unwrap_or_default();
         assert_eq!(baked, committed);
+        assert_eq!(UploadPolicy::from_build().accepted_image_digests, committed);
+    }
+
+    #[test]
+    fn a_missing_list_accepts_nothing() {
+        assert!(
+            UploadPolicy::from_settings(None)
+                .accepted_image_digests
+                .is_empty(),
+            "empty accepts nothing, not everything"
+        );
     }
 
     fn enclave() -> VerifiedEnclave {
@@ -250,125 +228,95 @@ mod tests {
         }
     }
 
-    fn required() -> UploadPolicy {
-        UploadPolicy::from_settings(None, Some(&format!("sha256:{}", "ab".repeat(32))))
-    }
-
-    fn optional() -> UploadPolicy {
-        UploadPolicy::from_settings(Some("0"), Some(&format!("sha256:{}", "ab".repeat(32))))
-    }
-
-    #[test]
-    fn sealing_is_on_unless_explicitly_switched_off() {
-        for raw in [
-            None,
-            Some(""),
-            Some("1"),
-            Some("true"),
-            Some("off"),
-            Some("nope"),
-            Some(" "),
-        ] {
-            assert!(
-                sealing_is_required(raw),
-                "{raw:?} must not reopen plaintext"
-            );
-        }
-        for raw in [
-            Some("0"),
-            Some("false"),
-            Some("no"),
-            Some(" No "),
-            Some("FALSE"),
-        ] {
-            assert!(
-                !sealing_is_required(raw),
-                "{raw:?} is the deliberate switch"
-            );
-        }
-    }
-
-    #[test]
-    fn missing_settings_fail_closed_end_to_end() {
-        let policy = UploadPolicy::from_settings(None, None);
-        assert!(policy.sealing_required);
-        assert!(
-            policy.accepted_image_digests.is_empty(),
-            "empty accepts nothing, not everything"
-        );
+    fn sealed_once() -> RecordingSealState {
         let mut state = RecordingSealState::default();
+        decide_upload(&mut state, Some(enclave()), NoKeyReason::Other).unwrap();
+        state
+    }
+
+    fn plaintext_refused() -> RecordingSealState {
+        let mut state = RecordingSealState::default();
+        assert!(matches!(
+            decide_upload(&mut state, None, NoKeyReason::Other),
+            Ok(UploadRoute::Plaintext(_))
+        ));
         assert_eq!(
-            decide_upload(&policy, &mut state, None, NoKeyReason::Other).unwrap_err(),
-            CloudSealError::Unavailable
+            on_gateway_error(&mut state, 400, "sealed_required"),
+            SealErrorAction::RefetchKeyAndRetry
         );
+        state
     }
 
     #[test]
-    fn required_and_no_key_refuses_before_sending() {
+    fn a_verified_key_is_always_used() {
         let mut state = RecordingSealState::default();
-        assert_eq!(
-            decide_upload(&required(), &mut state, None, NoKeyReason::Other).unwrap_err(),
-            CloudSealError::Unavailable
-        );
-        assert!(!state.sealed_once());
-    }
-
-    #[test]
-    fn required_and_unknown_image_names_the_cause() {
-        let mut state = RecordingSealState::default();
-        assert_eq!(
-            decide_upload(&required(), &mut state, None, NoKeyReason::UnknownImage).unwrap_err(),
-            CloudSealError::Outdated
-        );
-    }
-
-    #[cfg(not(feature = "plaintext-dev"))]
-    #[test]
-    fn without_the_feature_optional_and_no_key_still_refuses() {
-        let mut state = RecordingSealState::default();
-        assert_eq!(
-            decide_upload(&optional(), &mut state, None, NoKeyReason::Other).unwrap_err(),
-            CloudSealError::Unavailable
-        );
-    }
-
-    #[test]
-    fn a_key_is_always_used_even_when_sealing_is_optional() {
-        let mut state = RecordingSealState::default();
-        match decide_upload(&optional(), &mut state, Some(enclave()), NoKeyReason::Other) {
+        match decide_upload(&mut state, Some(enclave()), NoKeyReason::Other) {
             Ok(UploadRoute::Sealed(e)) => assert_eq!(e.key_id_hex, "00".repeat(32)),
             other => panic!("a key must never be ignored: {other:?}"),
         }
         assert!(state.sealed_once());
     }
 
-    #[cfg(feature = "plaintext-dev")]
     #[test]
-    fn optional_and_no_key_yields_a_permit() {
+    fn a_gateway_without_attestation_gets_the_audio_over_https_without_the_seal() {
         let mut state = RecordingSealState::default();
-        match decide_upload(&optional(), &mut state, None, NoKeyReason::Other) {
+        match decide_upload(&mut state, None, NoKeyReason::Other) {
             Ok(UploadRoute::Plaintext(_permit)) => {}
-            other => panic!("plaintext must be allowed when the switch is off: {other:?}"),
+            other => panic!("no key must fall back to an unsealed send: {other:?}"),
         }
         assert!(!state.sealed_once());
     }
 
     #[test]
-    fn after_sealing_once_there_is_no_plaintext_even_when_optional() {
+    fn a_genuine_enclave_with_an_image_we_do_not_accept_still_refuses_before_sending() {
         let mut state = RecordingSealState::default();
-        decide_upload(&optional(), &mut state, Some(enclave()), NoKeyReason::Other).unwrap();
         assert_eq!(
-            decide_upload(&optional(), &mut state, None, NoKeyReason::Other).unwrap_err(),
+            decide_upload(&mut state, None, NoKeyReason::UnknownImage).unwrap_err(),
+            CloudSealError::Outdated
+        );
+        assert!(!state.sealed_once());
+    }
+
+    #[test]
+    fn a_gateway_that_says_it_has_no_attestation_gets_the_audio_without_the_seal() {
+        let mut state = RecordingSealState::default();
+        assert!(matches!(
+            decide_upload(&mut state, None, NoKeyReason::NoAttestation),
+            Ok(UploadRoute::Plaintext(_))
+        ));
+    }
+
+    #[test]
+    fn after_sealing_once_there_is_no_unsealed_send() {
+        let mut state = sealed_once();
+        assert_eq!(
+            decide_upload(&mut state, None, NoKeyReason::Other).unwrap_err(),
             CloudSealError::KeyLostAfterSend
         );
     }
 
     #[test]
+    fn the_switch_to_a_plain_server_does_not_lose_the_first_recording() {
+        let mut state = sealed_once();
+        assert_eq!(
+            on_gateway_error(&mut state, 409, "stale_enclave_key"),
+            SealErrorAction::RefetchKeyAndRetry
+        );
+        assert!(matches!(
+            decide_upload(&mut state, None, NoKeyReason::NoAttestation),
+            Ok(UploadRoute::Plaintext(_))
+        ));
+
+        assert_eq!(
+            on_gateway_error(&mut state, 400, "sealed_required"),
+            SealErrorAction::Stop(CloudSealError::SealRefused)
+        );
+    }
+
+    #[test]
     fn after_sealing_once_an_unknown_image_is_reported_without_saying_nothing_was_sent() {
-        let mut state = RecordingSealState::default();
-        decide_upload(&required(), &mut state, Some(enclave()), NoKeyReason::Other).unwrap();
-        let error =
-            decide_upload(&required(), &mut state, None, NoKeyReason::UnknownImage).unwrap_err();
+        let mut state = sealed_once();
+        let error = decide_upload(&mut state, None, NoKeyReason::UnknownImage).unwrap_err();
         assert_eq!(error, CloudSealError::OutdatedAfterSend);
         assert!(!error.to_string().contains("送っていません"));
         assert!(!error.to_string().contains("もう一度お試しください"));
@@ -376,12 +324,64 @@ mod tests {
     }
 
     #[test]
+    fn an_unsealed_upload_told_to_seal_refetches_the_key_once_and_retries_sealed() {
+        let mut state = plaintext_refused();
+        match decide_upload(&mut state, Some(enclave()), NoKeyReason::Other) {
+            Ok(UploadRoute::Sealed(_)) => {}
+            other => panic!("the retry must be sealed: {other:?}"),
+        }
+        assert!(state.sealed_once());
+
+        assert_eq!(
+            on_gateway_error(&mut state, 400, "sealed_required"),
+            SealErrorAction::Stop(CloudSealError::SealRefused)
+        );
+    }
+
+    #[test]
+    fn an_unsealed_upload_told_to_seal_is_not_sent_unsealed_a_second_time() {
+        for reason in [NoKeyReason::Other, NoKeyReason::NoAttestation] {
+            let mut state = plaintext_refused();
+            assert_eq!(
+                decide_upload(&mut state, None, reason).unwrap_err(),
+                CloudSealError::PlaintextRefused,
+                "{reason:?}"
+            );
+        }
+        assert!(!CloudSealError::PlaintextRefused
+            .to_string()
+            .contains("保護して送りました"));
+        assert!(!CloudSealError::PlaintextRefused
+            .to_string()
+            .contains("送っていません"));
+
+        let mut state = plaintext_refused();
+        assert_eq!(
+            decide_upload(&mut state, None, NoKeyReason::UnknownImage).unwrap_err(),
+            CloudSealError::OutdatedAfterSend
+        );
+    }
+
+    #[test]
+    fn sealed_required_earns_only_one_refetch() {
+        let mut state = plaintext_refused();
+        assert_eq!(
+            on_gateway_error(&mut state, 400, "sealed_required"),
+            SealErrorAction::Stop(CloudSealError::PlaintextRefused)
+        );
+    }
+
+    #[test]
     fn no_error_that_can_follow_a_send_says_nothing_was_sent() {
-        for reason in [NoKeyReason::Other, NoKeyReason::UnknownImage] {
-            for policy in [required(), optional()] {
-                let mut state = RecordingSealState::default();
-                decide_upload(&policy, &mut state, Some(enclave()), NoKeyReason::Other).unwrap();
-                let error = decide_upload(&policy, &mut state, None, reason).unwrap_err();
+        for reason in [
+            NoKeyReason::Other,
+            NoKeyReason::UnknownImage,
+            NoKeyReason::NoAttestation,
+        ] {
+            for mut state in [sealed_once(), plaintext_refused()] {
+                let Err(error) = decide_upload(&mut state, None, reason) else {
+                    continue;
+                };
                 assert!(
                     !error.to_string().contains("送っていません"),
                     "after a send: {error}"
@@ -432,8 +432,7 @@ mod tests {
 
     #[test]
     fn stale_key_after_sealing_retries_exactly_once_then_stops_without_downgrade() {
-        let mut state = RecordingSealState::default();
-        decide_upload(&required(), &mut state, Some(enclave()), NoKeyReason::Other).unwrap();
+        let mut state = sealed_once();
         assert_eq!(
             on_gateway_error(&mut state, 409, "stale_enclave_key"),
             SealErrorAction::RefetchKeyAndRetry
@@ -444,7 +443,7 @@ mod tests {
         );
 
         assert_eq!(
-            decide_upload(&optional(), &mut state, None, NoKeyReason::Other).unwrap_err(),
+            decide_upload(&mut state, None, NoKeyReason::Other).unwrap_err(),
             CloudSealError::KeyLostAfterSend
         );
     }
@@ -477,8 +476,7 @@ mod tests {
 
     #[test]
     fn being_told_to_seal_after_sealing_is_not_blamed_on_the_app() {
-        let mut state = RecordingSealState::default();
-        decide_upload(&required(), &mut state, Some(enclave()), NoKeyReason::Other).unwrap();
+        let mut state = sealed_once();
         assert_eq!(
             on_gateway_error(&mut state, 400, "sealed_required"),
             SealErrorAction::Stop(CloudSealError::SealRefused)
@@ -487,20 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unsealed_send_that_is_refused_does_not_claim_the_audio_was_protected() {
-        let mut state = RecordingSealState::default();
-        assert_eq!(
-            on_gateway_error(&mut state, 400, "sealed_required"),
-            SealErrorAction::Stop(CloudSealError::PlaintextRefused)
-        );
-        assert!(!CloudSealError::PlaintextRefused
-            .to_string()
-            .contains("保護して送りました"));
-    }
-
-    #[test]
     fn everything_else_is_left_to_the_generic_rules() {
-        let mut state = RecordingSealState::default();
         for (status, code) in [
             (401, "unauthorized"),
             (429, "cap_exceeded"),
@@ -508,22 +493,22 @@ mod tests {
             (503, "server_busy"),
             (408, ""),
             (0, "client_misconfigured"),
+            (400, "unknown_model"),
         ] {
+            let mut state = RecordingSealState::default();
             assert_eq!(
                 on_gateway_error(&mut state, status, code),
                 SealErrorAction::NotSealing,
                 "{status} {code}"
             );
+
+            assert!(!state.plaintext_refused, "{status} {code}");
         }
     }
 
     #[test]
     fn the_messages_match_the_android_client_word_for_word() {
         let expected = [
-            (
-                CloudSealError::Unavailable,
-                "安全に送れる状態を確認できませんでした（音声は送っていません）",
-            ),
             (CloudSealError::Outdated, "アプリの更新が必要です"),
             (
                 CloudSealError::SealFailed,

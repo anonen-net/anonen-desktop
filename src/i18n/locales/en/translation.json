@@ -827,7 +827,6 @@
   },
   "errors": {
     "notice": {
-      "seal_unavailable": "Could not confirm a safe way to send (your audio was not sent)",
       "seal_outdated": "App update required",
       "seal_failed": "The audio could not be protected, so sending was stopped",
       "seal_key_lost": "Could not resend to the server. Please try again (your audio was sent protected)",
